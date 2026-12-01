@@ -1,6 +1,8 @@
 import logging
 import os
+import random
 import sys
+import time
 
 from ics_sim.Device import HMI
 from Configs import TAG, Controllers
@@ -9,6 +11,49 @@ from Configs import TAG, Controllers
 class HMI2(HMI):
     def __init__(self):
         super().__init__('HMI2', TAG.TAG_LIST, Controllers.PLCs)
+        # FIX: HMI2 only sends when a person types into its menu, so unattended
+        # captures had no HMI2 traffic. By default it now acts as an automatic
+        # operator; set ICSSIM_INTERACTIVE=1 to get the original menu back.
+        self.auto = os.environ.get('ICSSIM_INTERACTIVE') != '1'
+
+    def _before_start(self):
+        HMI._before_start(self)
+        if self.auto:
+            self._set_clear_scr(False)
+            print('HMI2 auto operator started at {}'.format(time.time()), flush=True)
+
+    def _logic(self):
+        if self.auto:
+            self._auto_operate()
+        else:
+            HMI._logic(self)
+
+    def _auto_operate(self):
+        """Benign operator behaviour: an action every 30-120 s.
+        70%: change a setpoint within safe ranges.
+        30%: maintenance - switch one actuator to manual OFF for 10-30 s, then back to auto.
+        (Manual ON is avoided: it can overflow the tank and break the process.)"""
+        time.sleep(random.randint(30, 120))
+        try:
+            if random.random() < 0.7:
+                tag, low, high = random.choice([
+                    (TAG.TAG_TANK_LEVEL_MIN, 1.0, 4.5),
+                    (TAG.TAG_TANK_LEVEL_MAX, 5.5, 9.0),
+                    (TAG.TAG_BOTTLE_LEVEL_MAX, 1.0, 1.9)])
+                value = round(random.uniform(low, high), 2)
+                self._send(tag, value)
+                print('OPERATOR,{},HMI2,{},{}'.format(time.time(), tag, value), flush=True)
+            else:
+                tag = random.choice([TAG.TAG_TANK_INPUT_VALVE_MODE,
+                                     TAG.TAG_TANK_OUTPUT_VALVE_MODE,
+                                     TAG.TAG_CONVEYOR_BELT_ENGINE_MODE])
+                self._send(tag, 1)   # 1 = manual off
+                print('OPERATOR,{},HMI2,{},1'.format(time.time(), tag), flush=True)
+                time.sleep(random.randint(10, 30))
+                self._send(tag, 3)   # 3 = back to auto
+                print('OPERATOR,{},HMI2,{},3'.format(time.time(), tag), flush=True)
+        except Exception as e:
+            print('OPERATOR-ERROR,{},HMI2,{}'.format(time.time(), e), flush=True)
 
     def _display(self):
         menu_line = '{}) To change the {} press {} \n'
