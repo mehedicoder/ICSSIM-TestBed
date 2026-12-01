@@ -80,5 +80,10 @@ def _do_ddos_attack(log_dir, log_file, ddos_agent_path, timeout,  num_process, t
 def _do_attack(log_dir, log_file, bash_command):
     __make_dir_editable(log_dir)
     print(bash_command)
-    subprocess.run(bash_command)
+    # FIX: some agents (e.g. CommandInjectionAgent) never create log_file, so the
+    # chmod below failed with check=True, the exception skipped _post_apply_attack,
+    # and the attack was missing from the summary CSV. Create the file and send the
+    # agent's output into it, so every attack leaves a per-attack log.
+    with open(log_file, 'a') as out:
+        subprocess.run(bash_command, stdout=out, stderr=subprocess.STDOUT)
     __make_dir_editable(log_file)

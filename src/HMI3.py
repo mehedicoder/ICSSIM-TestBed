@@ -16,15 +16,16 @@ class HMI3(HMI):
     def _before_start(self):
         HMI._before_start(self)
 
-        while True:
-            response = input("Do you want to start auto manipulation of factory setting? \n")
-            response = response.lower()
-            if response == 'y' or response == 'yes':
-                self._set_clear_scr(False)
-                self.random_values = [["TANK LEVEL MIN" , 1 , 4.5] ,["TANK LEVEL MAX" , 5.5 , 9],["BOTTLE LEVEL MAX" , 1 , 1.9]]
+        # FIX: HMI3 used to block on this prompt until someone typed 'y', so during
+        # unattended captures it sent nothing. It now starts automatically;
+        # set ICSSIM_INTERACTIVE=1 to restore the prompt.
+        while os.environ.get('ICSSIM_INTERACTIVE') == '1':
+            response = input("Do you want to start auto manipulation of factory setting? \n").lower()
+            if response in ('y', 'yes'):
                 break
-            else:
-                continue
+        self._set_clear_scr(False)
+        self.random_values = [["TANK LEVEL MIN" , 1 , 4.5] ,["TANK LEVEL MAX" , 5.5 , 9],["BOTTLE LEVEL MAX" , 1 , 1.9]]
+        print('HMI3 auto operator started at {}'.format(time.time()), flush=True)
 
     def _display(self):
         n = random.randint(5, 20)
@@ -50,7 +51,8 @@ class HMI3(HMI):
         except Exception as e:
             self.report('The input is invalid' + e.__str__())
 
-        print('set {} to the {} automatically'.format(self.random_values[input1-1][0], input2))
+        # timestamped, so benign writes can be checked later with: docker logs hmi3 | findstr OPERATOR
+        print('OPERATOR,{},HMI3,{},{}'.format(time.time(), self.random_values[input1-1][0], input2), flush=True)
 
     def __get_choice(self):
         input1 = random.randint(1, len(self.random_values))

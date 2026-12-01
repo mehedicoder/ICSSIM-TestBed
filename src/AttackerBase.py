@@ -125,16 +125,22 @@ class AttackerBase(Runnable, ABC):
         end = datetime.now()
         self._post_apply_attack(attack_name=name, start_time=start, end_time=end, post_wait_time=5)
 
-    def _command_injection_attack(self, command_injection_agent='CommandInjectionAgent.py', command_counter=30):
+    def _command_injection_attack(self, command_injection_agent='CommandInjectionAgent.py', command_counter=None):
+        # FIX: was 30 s (about 6 writes). Default is now 300 s; override with the
+        # env var INJECTION_SECONDS, e.g. docker exec -e INJECTION_SECONDS=600 ...
+        if command_counter is None:
+            command_counter = int(os.environ.get('INJECTION_SECONDS', '300'))
         name = AttackerBase.NAME_ATTACK_COMMAND_INJECTION
         log_file = os.path.join(self.log_path, f'log-{name}.txt')
         start = datetime.now()
-
-        _do_command_injection_attack(log_dir=self.log_path, log_file=log_file,
-                                     command_injection_agent=command_injection_agent, command_counter=command_counter)
-
-        end = datetime.now()
-        self._post_apply_attack(attack_name=name, start_time=start, end_time=end, post_wait_time=5)
+        try:
+            _do_command_injection_attack(log_dir=self.log_path, log_file=log_file,
+                                         command_injection_agent=command_injection_agent,
+                                         command_counter=command_counter)
+        finally:
+            # FIX: always write the summary row, even if the agent fails
+            end = datetime.now()
+            self._post_apply_attack(attack_name=name, start_time=start, end_time=end, post_wait_time=5)
 
     def _ddos_attack(self, ddos_agent_path='DDosAgent.py', timeout=60, num_process=10, target='192.168.0.11'):
         name = AttackerBase.NAME_ATTACK_DDOS
