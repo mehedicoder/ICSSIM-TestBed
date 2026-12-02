@@ -160,7 +160,7 @@ Run the commands in PowerShell from `ICSSIM\deployments`, unless a step says oth
 | # | Capture | Purpose | Length | Output |
 |---|---|---|---|---|
 | 1 | Benign | Train the model on normal behaviour | 2 h | `benign_2h.pcap` |
-| 2 | Mixed (benign + attacks) | Test detection with labelled attacks | ~2 h | `mixed_2h.pcap` + `attacker_summary.csv` |
+| 2 | Mixed (benign + attacks) | Test detection with labelled attacks | ~2.5 h | `mixed.pcap` + `attacker_summary.csv` |
 | 3 | Benign (optional, another day) | Measure false alarms on unseen normal traffic | 30–60 min | `benign_val.pcap` |
 
 ### Sample factory network details
@@ -206,23 +206,15 @@ Do this once per machine.
    pip install scapy pandas
    ```
 
-6. In `icssim_to_csv.py`, use streaming reads. Large captures can otherwise need several GB of RAM.
+6. Pull the latest code, so the containers run the fixed HMI and attacker scripts (they mount `src` directly, so no image rebuild is needed):
 
-   Change:
-
-   ```python
-   from scapy.all import IP, TCP, rdpcap
-   ...
-   for pkt in rdpcap(pcap_path):
+   ```powershell
+   cd C:\Users\<user>\PycharmProjects\ICSSIM
+   git checkout main
+   git pull
    ```
 
-   to:
-
-   ```python
-   from scapy.all import IP, TCP, PcapReader
-   ...
-   for pkt in PcapReader(pcap_path):
-   ```
+   `icssim_to_csv.py` (in the repository root) already reads PCAPs in streaming mode, so large captures do not need much RAM.
 
 ## 2. Start the network
 
@@ -281,6 +273,20 @@ docker logs plc2 --tail 10
 | `plc1` | No continuous `receive null value for tag` warnings | Restart using step 2.1 |
 | `plc2` | No `Traceback` | Restart using step 2.1 |
 
+**Check the operator HMIs** (wait about 3 minutes after starting: HMI2 acts every 30–120 s, HMI3 every 5–20 s):
+
+```powershell
+docker logs hmi2 | findstr OPERATOR
+docker logs hmi3 | findstr OPERATOR
+```
+
+| Container | Healthy | If it is not healthy |
+|---|---|---|
+| `hmi2` | Timestamped `OPERATOR,...,HMI2,...` lines (setpoint changes and maintenance mode switches) | Make sure you pulled the latest code (step 1.6), then `docker compose restart hmi2` |
+| `hmi3` | Timestamped `OPERATOR,...,HMI3,...` lines (setpoint changes) | Same as above, with `hmi3` |
+
+Without these lines the benign data has no write requests, and every write in the test data would be trivially "anomalous".
+
 Optional: attach to an HMI to check it visually. Detach with **Ctrl+P, Ctrl+Q**, not Ctrl+C.
 
 ```powershell
@@ -330,7 +336,7 @@ docker run --rm -v C:\captures:/cap nicolaka/netshoot sh -c "tshark -r /cap/test
 
 ## 6. Capture benign traffic (2 hours)
 
-After the network is healthy, wait 1–2 minutes and start the capture:
+After the network is healthy **and both HMIs show `OPERATOR` lines (step 3)**, start the capture:
 
 ```powershell
 docker run --rm --net=host --cap-add NET_ADMIN -v C:\captures:/cap nicolaka/netshoot `
@@ -341,7 +347,7 @@ During the capture:
 
 - Keep the PowerShell window open and the PC awake.
 - **Do not** attach to or use `attacker`, `attackermachine`, or `attackerremote`.
-- You can leave the HMIs alone. HMI2 and HMI3 generate normal operator traffic.
+- You can leave the HMIs alone. HMI2 and HMI3 now generate normal operator traffic automatically, including **write requests** (function code 16).
 - Write down the capture start time in the log in step 10.
 
 After the capture, check it:
@@ -352,7 +358,7 @@ docker run --rm -v C:\captures:/cap nicolaka/netshoot capinfos /cap/benign_2h.pc
 
 The duration should be about 7200 seconds.
 
-## 7. Capture benign and attack traffic (about 2 hours)
+## 7. Capture benign and attack traffic (about 2.5 hours)
 
 1. Restart the testbed using step 2.1, then run steps 2.2, 2.3 (log folder) and 3 (health checks).
 2. **Clear any stale logs** from a previous run so old files are not mixed in:
@@ -365,7 +371,7 @@ The duration should be about 7200 seconds.
 
    ```powershell
    docker run --rm --net=host --cap-add NET_ADMIN -v C:\captures:/cap nicolaka/netshoot `
-     timeout 7200 tcpdump -i br_icsnet -w /cap/mixed_2h.pcap
+     timeout 9000 tcpdump -i br_icsnet -w /cap/mixed.pcap
    ```
 
 4. In a **second** PowerShell window, open the attacker menu. Use `docker exec` with a UTF-8 terminal, **not** `docker attach`. The interactive attacker exits (status `Exited (0)`) when its input stream closes, and `docker attach` can feed it bytes it cannot decode (`UnicodeDecodeError`), which kills the container mid-capture.
@@ -387,11 +393,17 @@ The duration should be about 7200 seconds.
    | 0–15 min | nothing (benign) | – |
    | ~15 min | port scan | T0846 |
    | ~25 min | IP scan | T0846 |
-   | ~35 min | command injection | T0855 |
-   | ~50 min | DDoS | T0814 |
-   | ~65 min | MITM | T0830 |
-   | ~80 min | replay | T0831 |
-   | 80–120 min | nothing (benign) | – |
+   | ~35 min | command injection, run 1 (5 min) | T0855 |
+   | ~55 min | DDoS | T0814 |
+   | ~70 min | MITM | T0830 |
+   | ~85 min | command injection, run 2 (5 min) | T0855 |
+   | ~100 min | replay | T0831 |
+   | ~115 min | command injection, run 3 (5 min) | T0855 |
+   | 120–150 min | nothing (benign) | – |
+
+   The command injection now attacks all three actuators (input valve, output valve, conveyor) for **300 seconds**, so the menu is busy for about 5 minutes. To change the length, start the menu with `INJECTION_SECONDS=600 ./start.sh Attacker.py`. Running it three times gives several hundred malicious writes in separate windows, so one missed window does not decide the result.
+
+   **Do not restart `Attacker.py` during the capture.** Each start of the menu recreates `attacker_summary.csv` and erases the rows of earlier attacks. If the menu crashes, first copy the logs out (step 7.7), then restart it.
 
    As a backup, write down each attack’s wall-clock start and end times in the capture log. When finished, type `exit` to leave the container (the menu session ends and the `attacker` container stops — this is expected).
 
@@ -400,6 +412,13 @@ The duration should be about 7200 seconds.
    ```powershell
    docker exec attacker sh -c "cat ./logs/attack-logs/log-mitm-scapy.txt"
    docker exec attacker sh -c "cat ./logs/attack-logs/log-replay-scapy.txt"
+   ```
+
+   After each command injection run, check that writes were sent (one `INJECT` line per write) and that the summary has a `command-injection` row:
+
+   ```powershell
+   docker exec attacker sh -c "grep -c INJECT ./logs/attack-logs/log-command-injection.txt"
+   docker exec attacker sh -c "cat ./logs/attack-logs/attacker_summary.csv"
    ```
 
 7. Get the attacker’s ground-truth log and the per-attack logs. The summary CSV (`attacker_summary.csv`) has the columns the converter needs: `attack, startStamp, endStamp, startTime, endTime, attackerMAC, attackerIP, description`.
@@ -426,7 +445,7 @@ Make an empty attack log with a header row:
 Run the converter:
 
 ```powershell
-python icssim_to_csv.py C:\captures\benign_2h.pcap C:\captures\empty_log.csv --out-dir C:\captures\benign --split-benign
+python ..\icssim_to_csv.py C:\captures\benign_2h.pcap C:\captures\empty_log.csv --out-dir C:\captures\benign --split-benign
 ```
 
 Use `C:\captures\benign\benign_train.csv` for training.
@@ -434,8 +453,10 @@ Use `C:\captures\benign\benign_train.csv` for training.
 ### Convert the mixed capture
 
 ```powershell
-python icssim_to_csv.py C:\captures\mixed_2h.pcap C:\captures\attack_log.csv --out-dir C:\captures\mixed
+python ..\icssim_to_csv.py C:\captures\mixed.pcap C:\captures\attack_log.csv --out-dir C:\captures\mixed
 ```
+
+`icssim_to_csv.py` is in the repository root, so from `deployments` it is `..\icssim_to_csv.py`. If the converter prints `WARNING: ... attacker packets are labelled benign`, an attack is missing from `attack_log.csv` or its window is too short. Fix the log before using the CSV.
 
 Use `C:\captures\mixed\icssim_all.csv` for testing.
 
@@ -457,15 +478,19 @@ Check that:
 
 - [ ] All rows in the benign CSV have the label `benign`.
 - [ ] The benign CSV has IPs `.11`, `.12`, `.21`, `.22`, and `.23`.
+- [ ] The benign CSV has write requests (`func_code` 16) from `.22` and `.23`.
 - [ ] The mixed CSV has attack labels, not just `benign`.
 - [ ] Attacker IP (`192.168.0.42`) appears in the mixed CSV for command injection and DDoS.
+- [ ] The mixed CSV has `T0855` rows in **three** separate time windows.
+- [ ] The converter printed no `WARNING` about attacker packets labelled benign.
 - [ ] `benign_train.csv` and `icssim_all.csv` are not identical. Check with `Get-FileHash`.
 
 ### Converter limitations
 
 - **Scans:** port scans (SYN probes) and IP scans (ARP) have no Modbus payload, so they are not in the CSV. They are still in the PCAP. The scan windows are in `attacker_summary.csv` if you need them.
 - **MITM and replay:** these keep the original PLC/HMI IPs, so the converter’s IP match does not catch them. Label these by the attacker **MAC** from `nodes.txt` / `attacker_summary.csv`, not by IP. Also confirm they captured non-zero packets (step 7.6) — otherwise the window has no attack traffic to detect.
-- **Command injection:** make sure the attacker log folder exists (step 2.3) before running it, or the attack is not logged.
+- **Command injection:** older ICSSIM versions did not write a summary row for this attack (a `chmod` error stopped the logging). This is fixed in `src/ics_sim/Attacks.py`; if you analyse an older capture, add the row to `attack_log.csv` by hand.
+- **DDoS:** labelled by attacker IP within the logged window plus a 10-second grace period, because flood packets keep arriving for a few seconds after the attack script stops.
 - **Responses:** `start_addr` and `quantity` are not real fields in responses. FC3 responses carry register data, so parse these fields for requests only.
 
 ## 10. Keep a capture log
@@ -475,7 +500,7 @@ Fill this in for every capture:
 | File | Date | Start (local) | End (local) | Duration (s) | Packets (`capinfos`) | Notes / attacks |
 |---|---|---|---|---|---|---|
 | benign_2h.pcap | | | | | | |
-| mixed_2h.pcap | | | | | | |
+| mixed.pcap | | | | | | |
 
 ## 11. Stop the testbed
 

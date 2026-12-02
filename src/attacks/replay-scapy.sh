@@ -3,5 +3,6 @@
 #cd src
 sudo chmod 777 $1
 #sudo python3 ics_sim/ScapyAttacker.py --output $2 --attack replay --timeout 15  --parameter 3 --target '192.168.0.1/24'
-sudo python3 ics_sim/ScapyAttacker.py --output $2 --attack replay --timeout 15  --parameter 3 --target '192.168.0.11,192.168.0.22'
+#sudo python3 ics_sim/ScapyAttacker.py --output $2 --attack replay --timeout 15  --parameter 3 --target '192.168.0.11,192.168.0.22'
+sudo python3 ics_sim/ScapyAttacker.py --output $2 --attack replay --timeout 60 --parameter 3 --target '192.168.0.21,192.168.0.11'
 sudo chmod 777 $2

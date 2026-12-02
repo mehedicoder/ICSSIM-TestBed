@@ -4,29 +4,23 @@ RUN mkdir src
 
 COPY ./src/ ./src/
 
+ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update
-
-RUN DEBIAN_FRONTEND="noninteractive" apt-get install -y tzdata
-
-RUN apt-get update \
-&& apt-get install -y sudo \
-&& apt-get install -y python3 \
-&& apt-get install -y iputils-ping \
-&& apt-get install -y net-tools \
-&& apt-get install -y git \
-&& apt-get install -y nano \
-&& apt-get install -y python3-pip \
-&& pip install pyModbusTCP \
-&& apt-get install -y telnet \
-&& apt-get install -y memcached \
-&& apt-get install -y python3-memcache \
-&& apt-get install -y ettercap-common \
-&& apt-get install -y nmap
+# Some networks block plain HTTP (port 80), so apt uses an HTTPS mirror.
+# The base image has no CA certificates yet: the first download skips the TLS
+# certificate check only to install ca-certificates. apt still verifies every
+# package against Ubuntu's GPG-signed package lists. After that, normal verified HTTPS.
+RUN sed -i -e 's|http://archive.ubuntu.com/ubuntu|https://mirrors.edge.kernel.org/ubuntu|g' \
+           -e 's|http://security.ubuntu.com/ubuntu|https://mirrors.edge.kernel.org/ubuntu|g' /etc/apt/sources.list \
+ && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::Retries=5 update \
+ && apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates \
+ && apt-get -o Acquire::Retries=5 update \
+ && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+      tzdata sudo python3 python3-pip iputils-ping net-tools git nano telnet \
+      memcached python3-memcache ettercap-common nmap \
+ && pip3 install pyModbusTCP \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
 
 #memcached -d -u nobody memcached -l 127.0.0.1:11211,10.5.0.3
-
-
-#COPY ./start.sh ./start.sh
